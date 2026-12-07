@@ -148,6 +148,7 @@ def cb_leg():
     iso = ci.isocalendar(); gs = pd.Series(ci, index=ci).groupby([iso.year, iso.week]).tail(1)
     br = np.zeros(len(ci), dtype=bool); br[ci.get_indexer(gs.values)] = True
     ev, sv, lv = elig.values, prm.values, liq.values
+    crtv = crt.values   # 迴圈外實體化一次(原本每圈都重組 82MB 面板, 小記憶體環境會 OOM)
     gr = np.zeros(len(ci)); tn = np.zeros(len(ci)); cu = np.zeros(len(cs)); W = []; hist = []
     for i in range(len(ci)):
         if br[i]:
@@ -159,7 +160,7 @@ def cb_leg():
                 hist.append((ci[i], [cs[k] for k in od], float(np.nanmin(lv[i][od])),
                              float(np.nansum(lv[i][od])), np.asarray(lv[i][od], dtype=float)))
             tn[i] = np.abs(t2 - cu).sum(); cu = t2
-        gr[i] = float((cu * crt.values[i]).sum())
+        gr[i] = float((cu * crtv[i]).sum())
         W.append(cu.copy())
     g = pd.Series(gr, index=ci).shift(LAG_CB).fillna(0.0); g = g[g.index >= pd.Timestamp(START)]
     td = float(pd.Series(tn, index=ci).shift(LAG_CB).fillna(0.0).mean())
