@@ -219,5 +219,82 @@ if want(4):
                   + "%  90分位 " + format(np.percentile(rho, 90) * 100, "6.1f") + "%   衝擊 "
                   + format(float(np.median(sig)) * np.sqrt(np.median(rho)) * 1e4, "5.1f") + "bp x c   (固定成本 10bp)")
     print("    對照: 參與率 1% -> 衝擊約 10bp(等於券商費); 4% -> 20bp; 10% -> 30bp")
+if want(5):
+    print()
+    print("=== 5) 各資金規模: 該用哪一種配置, 以及逐年績效 ===")
+    print("    決策準則 = 最小最大遺憾: 對每個成本假設 c, 算「相對該 c 下最佳配置的差距」, 選那個差距最大的")
+    print("    值最小的配置。這樣不需要先知道 c 也能決定。")
+    print("    兩個版本: 甲 = c 取 0/0.5/1/2; 乙 = 把 c=0 拿掉。c=0 的意思是「成交完全不影響價格」, 一旦你的單")
+    print("    要吃掉那檔日均量的 1% 以上(表 4: 500 萬就已經是 2.1%), 這個假設就不成立, 所以乙才是該用的。")
+    CS5 = [0.0, 0.5, 1.0, 2.0]
+    TAGS = [t for t, _, _ in SPECS]
+    KEY = {t: (r, b) for t, r, b in SPECS}
+    base0 = {}
+    for t in TAGS:
+        P0 = PRE[KEY[t]]
+        L0 = fit_L(P0, 0.0, 5e6)
+        base0[t] = V.perf(run(L0, P0, 5e6, 0.0)[lambda x: x.index < CUT25], START)[0]
+    REC = {}; REG = {}; REC2 = {}; REG2 = {}
+    for acct in SIZES:
+        g = {}
+        for t in TAGS:
+            P5 = PRE[KEY[t]]
+            row = [base0[t]]
+            for c in CS5[1:]:
+                L5 = fit_L(P5, c, acct, grow=False)
+                row.append(V.perf(run(L5, P5, acct, c, grow=False)[lambda x: x.index < CUT25], START)[0])
+            g[t] = row
+        bestc = [max(g[t][j] for t in TAGS) for j in range(len(CS5))]
+        REG[acct] = {t: max(bestc[j] - g[t][j] for j in range(len(CS5))) for t in TAGS}
+        REC[acct] = min(TAGS, key=lambda t: REG[acct][t])
+        b2 = [max(g[t][j + 1] for t in TAGS) for j in range(len(CS5) - 1)]
+        REG2[acct] = {t: max(b2[j] - g[t][j + 1] for j in range(len(CS5) - 1)) for t in TAGS}
+        REC2[acct] = min(TAGS, key=lambda t: REG2[acct][t])
+    print()
+    print("  建議與遺憾(到 2025 CAGR, pp)。遺憾越小越穩")
+    print("  " + "資金規模".ljust(12) + "建議(乙)".ljust(16) + "遺憾".rjust(7) + "若連c=0也算".ljust(14) + "遺憾".rjust(7)
+          + "現行週頻的遺憾".rjust(16) + "月頻的遺憾".rjust(12))
+    for acct in SIZES:
+        r = REC2[acct]
+        print("  " + (format(int(acct / 1e4), ",") + "萬").ljust(12) + r.ljust(16)
+              + format(REG2[acct][r] * 100, "7.1f") + REC[acct].ljust(14) + format(REG[acct][REC[acct]] * 100, "7.1f")
+              + format(REG2[acct]["現行 週頻"] * 100, "16.1f") + format(REG2[acct]["月頻"] * 100, "12.1f"))
+    print()
+    print("  建議配置在 c=1.0(中央假設)下的完整績效。全期含 2026, 到 2025 才是可外推基準")
+    print("  " + "資金規模".ljust(12) + "配置".ljust(16) + "日轉手 槓數 " + "全期 CAGR/MDD/Sh".rjust(22)
+          + "到2025".rjust(22) + "OOS 2021+".rjust(22))
+    STORE = {}
+    for acct in SIZES:
+        t = REC2[acct]; P5 = PRE[KEY[t]]
+        L5 = fit_L(P5, 1.0, acct, grow=False)
+        rr = run(L5, P5, acct, 1.0, grow=False)
+        STORE[acct] = (t, rr)
+        a = V.perf(rr, START); b = V.perf(rr[lambda x: x.index < CUT25], START); o = V.perf(rr, V.OOS)
+        print("  " + (format(int(acct / 1e4), ",") + "萬").ljust(12) + t.ljust(16)
+              + format(P5["td"] * 100, "6.2f") + "%" + format(L5, "5.1f")
+              + (format(a[0] * 100, "7.1f") + "/" + format(a[1] * 100, "5.1f") + "/" + format(a[2], "4.2f")).rjust(22)
+              + (format(b[0] * 100, "7.1f") + "/" + format(b[1] * 100, "5.1f") + "/" + format(b[2], "4.2f")).rjust(22)
+              + (format(o[0] * 100, "7.1f") + "/" + format(o[1] * 100, "5.1f") + "/" + format(o[2], "4.2f")).rjust(22))
+    print()
+    y0 = int(idx[0].year); y1 = int(idx[-1].year)
+    print("  逐年報酬% (各規模用上面建議的配置, c=1.0, 維持帳戶規模固定)")
+    print("  註: 2026 是資料尾端的樣本內頭部數字, 對外的預期請以「到 2025」那一欄為準")
+    print("  " + "年".ljust(6) + "".join((format(int(a / 1e4), ",") + "萬").rjust(13) for a in SIZES))
+    for y in range(y0, y1 + 1):
+        cells = []
+        for acct in SIZES:
+            a, _dd = V.yr(STORE[acct][1], y)
+            cells.append((format(a * 100, ",.1f") if a == a else "nan").rjust(13))
+        print("  " + str(y).ljust(6) + "".join(cells))
+    print()
+    print("  逐年最大回撤%")
+    print("  " + "年".ljust(6) + "".join((format(int(a / 1e4), ",") + "萬").rjust(13) for a in SIZES))
+    for y in range(y0, y1 + 1):
+        cells = []
+        for acct in SIZES:
+            _a, dd = V.yr(STORE[acct][1], y)
+            cells.append((format(dd * 100, ",.1f") if dd == dd else "nan").rjust(13))
+        print("  " + str(y).ljust(6) + "".join(cells))
+
 print()
 print("完成 " + format(time.time() - t0, ".0f") + "s")
