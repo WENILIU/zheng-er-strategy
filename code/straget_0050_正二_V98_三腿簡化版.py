@@ -85,6 +85,15 @@ straget_0050_正二_V98_三腿簡化版  (2026-12-06)
                                                                   # 資金 x 持有倍數 的容量表(要跑約 2 分鐘)
   可轉債 10 檔的明細(名稱/張數/容量)請用同資料夾的:
       python 下單清單產生器_CB-E_wB30.py --capital 50000000 --exposure <本腳本輸出的總曝險>
+      python 降轉手實驗.py                    # 調倉頻率 x 排名緩衝帶的完整取捨(見下面兩個環境變數)
+
+  2026-12-08 新增兩個環境變數(預設值就是上面所有數字的口徑, 已驗證逐筆不變):
+    V98_REBAL  可轉債腿調倉頻率 W(週頻,預設) / 2W(半月頻) / M(月頻)
+    V98_BUF    轉換溢價排名緩衝帶。0(預設)=每次重新搶前 10 名; 50 = 持有中排名仍 <50 就續抱
+  研究結論(RESEARCH.md §12)與直覺相反: 轉換溢價的 alpha 半衰期只有約兩週, 直接改月頻會砍掉 56pp 毛報酬,
+    500 萬這個規模不該做。500 萬的建議是 V98_BUF="50"(頻率維持週頻): 它在 c=0/0.5/1/2 四個成本假設下的
+    最大遺憾最小(CAGR 11.2pp、Sharpe 0.01), 而且實際要下的單少 38%; 代價是若真實衝擊成本為零, 到 2025 的
+    CAGR 從 86.6% 降到 75.4%。月頻的適用區是 5,000 萬以上。要不要把 50 改成預設, 等 c 校準出來再定。
 """
 import sys, os, time, argparse, importlib.util
 import numpy as np, pandas as pd
@@ -109,6 +118,8 @@ FEE_A = 14.25e-4    # 00631L 現貨每邊成本(含證交稅)
 FEE_B = 10e-4       # 可轉債每邊
 FIN_RATE = 0.03; CASH_RATE = 0.02
 LIQ_MIN = 5e6; NB_MIN = 10; TOP_N = int(os.environ.get("V98_TOPN", "10")); LAG_CB = 2
+CB_REBAL = os.environ.get("V98_REBAL", "W")          # 可轉債腿調倉頻率: W=週頻(交付版預設) / M=月頻
+CB_BUF = int(os.environ.get("V98_BUF", "0"))            # 轉換溢價排名緩衝帶: 0=交付版預設; >0 表示持有中排名 < 此值即續抱
 BREADTH_TH = -0.15; BREADTH_HOLD = 3; BREADTH_FLOOR = 0.30
 CAP_POS = 0.0         # 容量上限: 單一標的部位最多等於它幾天的 20 日均量; 0 = 不設限(回測基準)
 CAP_MODE = "cash"     # 放不滿的錢: cash=留現金 / realloc=改放 00631L / etf=改放美股 ETF 動能流(容量幾乎無限)
@@ -145,15 +156,24 @@ def cb_leg():
     ok, prm, clc, liq, nb = _pk["ok"], _pk["prem"], _pk["close"], _pk["liq"], _pk["nb"]
     ci, cs = clc.index, list(clc.columns); crt = clc.pct_change().fillna(0.0)
     elig = ok & (liq >= LIQ_MIN) & (nb.rolling(5, min_periods=3).mean() >= NB_MIN)
-    iso = ci.isocalendar(); gs = pd.Series(ci, index=ci).groupby([iso.year, iso.week]).tail(1)
+    iso = ci.isocalendar(); _ser = pd.Series(ci, index=ci)
+    gs = _ser.groupby([iso.year, ci.month] if CB_REBAL == "M" else [iso.year, iso.week]).tail(1)
     br = np.zeros(len(ci), dtype=bool); br[ci.get_indexer(gs.values)] = True
     ev, sv, lv = elig.values, prm.values, liq.values
     crtv = crt.values   # 迴圈外實體化一次(原本每圈都重組 82MB 面板, 小記憶體環境會 OOM)
-    gr = np.zeros(len(ci)); tn = np.zeros(len(ci)); cu = np.zeros(len(cs)); W = []; hist = []
+    gr = np.zeros(len(ci)); tn = np.zeros(len(ci)); cu = np.zeros(len(cs)); W = []; hist = []; held = []
+    BUF = max(TOP_N, CB_BUF)
     for i in range(len(ci)):
         if br[i]:
             mv = ev[i] & np.isfinite(sv[i])
-            od = [k for k in np.argsort(np.where(mv, sv[i], np.inf))[:TOP_N] if mv[k]]
+            order = [int(k) for k in np.argsort(np.where(mv, sv[i], np.inf)) if mv[k]]
+            if BUF > TOP_N:
+                rk = {k: r for r, k in enumerate(order)}
+                keep = [k for k in held if rk.get(k, 10 ** 9) < BUF][:TOP_N]
+                ks = set(keep); od = keep + [k for k in order if k not in ks][:TOP_N - len(keep)]
+            else:
+                od = order[:TOP_N]
+            held = od
             t2 = np.zeros(len(cs))
             if od:
                 t2[od] = 1.0 / len(od)
